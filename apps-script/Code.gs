@@ -20,7 +20,7 @@ const DOSSIER_ASSURANCES = '1aJpRx8b6Fd1Fci2Pnl3J2txrh3z0LAML';
 const FEUILLE_ENVOI = 'Envoi email';
 const FEUILLE_PARAMS = 'Paramètres';
 const FEUILLE_PAIEMENTS = 'Paiements';
-const VERSION_SCRIPT = '1.9.0'; // lue par l'application (doit suivre celle d'app.js)
+const VERSION_SCRIPT = '1.9.1'; // lue par l'application (doit suivre celle d'app.js)
 
 const LOGEMENTS = {
   maison: {
@@ -1684,7 +1684,7 @@ function lignesDeclaration_() {
   const out = [];
   Object.keys(annees).sort().forEach(function (a) {
     const zero = function () { const o = {}; logs.forEach(function (id) { o[id] = 0; }); return o; };
-    const loyers = zero(), charges = zero(), recu = zero(), totFrais = zero();
+    const loyers = zero(), charges = zero(), recu = zero(), totFrais = zero(), interets = zero();
     const mois = []; for (let i = 0; i < 12; i++) mois.push({ brut: zero(), charges: zero(), frais: zero() });
     let estime = 0;
     enc.forEach(function (e) {
@@ -1706,7 +1706,8 @@ function lignesDeclaration_() {
         if (d.logement === 'commun') logs.forEach(function (id) { v[id] += d.montant / logs.length; mo.frais[id] += d.montant / logs.length; });
         else if (d.logement in v) { v[d.logement] += d.montant; mo.frais[d.logement] += d.montant; }
       });
-      logs.forEach(function (id) { totFrais[id] += v[id]; });
+      if (L.n === '250') logs.forEach(function (id) { interets[id] += v[id]; }); // les intérêts ne font pas partie de la ligne 240
+      else logs.forEach(function (id) { totFrais[id] += v[id]; });
       return { n: L.n, lib: L.lib, v: v };
     });
     const ligne = function (mo, cle, lib, o) {
@@ -1716,9 +1717,18 @@ function lignesDeclaration_() {
     ligne('', '211', 'Loyers bruts encaissés', loyers);
     lignes.forEach(function (L) { ligne('', L.n, L.lib, L.v); });
     ligne('', '240', 'Total des frais et charges', totFrais);
-    const res = zero(); logs.forEach(function (id) { res[id] = loyers[id] - totFrais[id]; });
+    const res = zero(); logs.forEach(function (id) { res[id] = loyers[id] - totFrais[id] - interets[id]; });
     ligne('', 'resultat', 'Résultat foncier', res);
     ligne('', 'charges', 'Charges récupérées (non déclarées)', charges);
+    // Dépenses d'une catégorie sans ligne 2044 (« Autre ») : signalées, jamais déduites
+    const hors = zero(); let nbHors = 0;
+    depA.forEach(function (d) {
+      if (LIGNES_2044.some(function (L) { return L.cats && L.cats.indexOf(d.categorie) >= 0; })) return;
+      nbHors++;
+      if (d.logement === 'commun') logs.forEach(function (id) { hors[id] += d.montant / logs.length; });
+      else if (d.logement in hors) hors[d.logement] += d.montant;
+    });
+    if (nbHors) ligne('', 'nonclasse', nbHors + (nbHors > 1 ? ' dépenses non comptées' : ' dépense non comptée'), hors);
     if (estime) ligne('', 'estime', 'Charges estimées pour certains mois (historique)', zero());
     mois.forEach(function (mo, i) {
       const n = ('0' + (i + 1)).slice(-2);

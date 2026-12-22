@@ -1,7 +1,7 @@
 /* Mes Locations — PWA (vanilla JS) */
 'use strict';
 
-const VERSION = '1.9.0';
+const VERSION = '1.9.1';
 const SCRIPT_MIN = '1.9.0'; // version du script Google nécessaire aux paiements partiels et compléments de relevé
 const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const MOIS_COURT = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
@@ -871,6 +871,17 @@ const LIGNES_2044 = [
   { n: '250', lib: 'Intérêts d\'emprunt', cats: ['Intérêts d\'emprunt'] }
 ];
 
+// Déficit foncier, rubrique 430 du formulaire 2044 (millésime 2026) : cases 4BC (revenu global) et 4BB (revenus fonciers).
+// Le plafond peut être plus élevé dans certains cas (rénovation énergétique, convention Anah) : à revoir chaque printemps.
+const PLAFOND_DEFICIT = 10700;
+function repartirDeficit(brut, interets, autres) {
+  const c = (n) => Math.round(n * 100) / 100;
+  const deficit = c(interets + autres - brut);
+  if (deficit <= 0) return null;
+  const global = c(Math.min(interets > brut ? autres : deficit, PLAFOND_DEFICIT));
+  return { deficit, bc: global, bb: c(deficit - global) };
+}
+
 // Revenus fonciers d'une année civile, selon la date d'encaissement (année de réception du loyer)
 function declaration(annee) {
   const logs = logements().map((l) => l.id);
@@ -899,13 +910,15 @@ function declaration(annee) {
     return { ...L, v, total: logs.reduce((t, id) => t + v[id], 0) };
   });
   mois.forEach((m) => { if (lignes[1].v && m.i === 11) m.frais += lignes[1].total; }); // forfait rattaché à décembre
-  const totFrais = vide();
-  lignes.forEach((L) => logs.forEach((id) => { totFrais[id] += L.v[id]; }));
-  const resultat = Object.fromEntries(logs.map((id) => [id, loyers[id] - totFrais[id]]));
+  // Ligne 240 : frais hors intérêts d'emprunt, qui ont leur propre ligne (250)
+  const totFrais = vide(), interets = vide();
+  lignes.forEach((L) => logs.forEach((id) => { (L.n === '250' ? interets : totFrais)[id] += L.v[id]; }));
+  const resultat = Object.fromEntries(logs.map((id) => [id, loyers[id] - totFrais[id] - interets[id]]));
   const somme = (o) => logs.reduce((t, id) => t + o[id], 0);
   const nonClasses = dep.filter((d) => !LIGNES_2044.some((L) => L.cats && L.cats.includes(d.categorie)));
-  return { annee, logs, loyers, charges, lignes, totFrais, resultat, mois, estime, nonClasses,
-    tot: { loyers: somme(loyers), charges: somme(charges), frais: somme(totFrais), resultat: somme(resultat) } };
+  return { annee, logs, loyers, charges, lignes, totFrais, interets, resultat, mois, estime, nonClasses,
+    deficit: repartirDeficit(somme(loyers), somme(interets), somme(totFrais)),
+    tot: { loyers: somme(loyers), charges: somme(charges), frais: somme(totFrais), interets: somme(interets), resultat: somme(resultat) } };
 }
 
 const URL_COMPTES_IMPOTS = 'https://chrissorbadere.github.io/suivi-cours/#impots';
@@ -936,22 +949,25 @@ function vueDeclaration() {
   <div class="card decl-carte">
     <div class="year-chips" style="margin-bottom:12px">${annees.map((y) => `<button class="chip ${y === a ? 'on' : ''}" data-act="declAnnee" data-v="${y}">${y}</button>`).join('')}</div>
     <div class="decl-resultat">
-      <span class="lbl">${res >= 0 ? 'Résultat foncier à reporter · 2042, case 4BA' : 'Déficit foncier · voir notice 2044 (4BB / 4BC)'}</span>
+      <span class="lbl">${res >= 0 ? 'Résultat foncier à reporter · 2042, case 4BA' : 'Déficit foncier'}</span>
       <span class="mt">${euro(Math.abs(res))}</span>
       <span class="sous">${d.logs.map((id) => `${libL(id)} ${euro(d.resultat[id])}`).join(' · ')}</span>
     </div>
+    ${d.deficit ? `<div class="line-item decl-l fort"><span class="label"><b>4BC</b> Déduit du revenu global<small>10 700 € au plus</small></span><span class="value">${euro(d.deficit.bc)}</span></div>
+    <div class="line-item decl-l fort"><span class="label"><b>4BB</b> Reporté sur les revenus fonciers des années suivantes</span><span class="value">${euro(d.deficit.bb)}</span></div>` : ''}
     <p class="hint">Formulaire 2044, régime réel. Loyers comptés à leur date d'encaissement, hors charges récupérées.</p>
     ${ligne('211', 'Loyers bruts encaissés', d.loyers, d.tot.loyers)}`;
   d.lignes.forEach((L) => {
-    if (!L.total && !['221', '222', '223', '224', '227'].includes(L.n)) return;
+    if (L.n === '250' || !L.total && !['221', '222', '223', '224', '227'].includes(L.n)) return;
     h += ligne(L.n, L.lib, L.v, L.total);
   });
   h += `${ligne('240', 'Total des frais et charges', d.totFrais, d.tot.frais, true)}
+    ${d.tot.interets ? ligne('250', 'Intérêts d\'emprunt', d.interets, d.tot.interets) : ''}
     <div class="line-item"><span class="label">Charges récupérées auprès des locataires (non déclarées)</span><span class="value">${euro(d.tot.charges)}</span></div>
     <details class="plain"><summary>Mois par mois</summary>
       <table class="data"><thead><tr><th>Mois</th><th>Loyers HC</th><th>Charges</th><th>Frais</th><th>Résultat</th></tr></thead><tbody>
       ${d.mois.map((m) => `<tr><td>${cap(MOIS[m.i])}</td><td>${euro(m.brut)}</td><td>${euro(m.charges)}</td><td>${euro(m.frais)}</td><td>${euro(m.brut - m.frais)}</td></tr>`).join('')}
-      <tr><th>Total</th><th>${euro(d.tot.loyers)}</th><th>${euro(d.tot.charges)}</th><th>${euro(d.tot.frais)}</th><th>${euro(d.tot.resultat)}</th></tr></tbody></table>
+      <tr><th>Total</th><th>${euro(d.tot.loyers)}</th><th>${euro(d.tot.charges)}</th><th>${euro(d.tot.frais + d.tot.interets)}</th><th>${euro(d.tot.resultat)}</th></tr></tbody></table>
     </details>
     <a class="btn block decl-lien" href="${URL_COMPTES_IMPOTS}" target="_blank" rel="noopener">Voir l'onglet Impôts dans Comptes</a>
     <p class="hint" style="text-align:center;margin-top:6px">Salaires, revenus en expatriation et revenus du conjoint</p>
@@ -978,12 +994,13 @@ function tableauxDeclaration(d) {
   const lib = (id) => logement(id)?.libelle || id;
   const tete = ['Ligne 2044', ...d.logs.map(lib), 'Total'];
   const rows = [['211 - Loyers bruts encaissés', ...d.logs.map((id) => f(d.loyers[id])), f(d.tot.loyers)]];
-  d.lignes.forEach((L) => { if (L.total || ['221', '222', '223', '224', '227'].includes(L.n)) rows.push([L.n + ' - ' + L.lib, ...d.logs.map((id) => f(L.v[id])), f(L.total)]); });
+  d.lignes.forEach((L) => { if (L.n !== '250' && (L.total || ['221', '222', '223', '224', '227'].includes(L.n))) rows.push([L.n + ' - ' + L.lib, ...d.logs.map((id) => f(L.v[id])), f(L.total)]); });
   rows.push(['240 - Total des frais et charges', ...d.logs.map((id) => f(d.totFrais[id])), f(d.tot.frais)]);
+  if (d.tot.interets) rows.push(['250 - Intérêts d\'emprunt', ...d.logs.map((id) => f(d.interets[id])), f(d.tot.interets)]);
   rows.push(['Résultat foncier', ...d.logs.map((id) => f(d.resultat[id])), f(d.tot.resultat)]);
   const mt = ['Mois', 'Loyers HC', 'Charges récupérées', 'Frais déductibles', 'Résultat'];
   const mr = d.mois.map((m) => [cap(MOIS[m.i]), f(m.brut), f(m.charges), f(m.frais), f(m.brut - m.frais)]);
-  mr.push(['Total', f(d.tot.loyers), f(d.tot.charges), f(d.tot.frais), f(d.tot.resultat)]);
+  mr.push(['Total', f(d.tot.loyers), f(d.tot.charges), f(d.tot.frais + d.tot.interets), f(d.tot.resultat)]);
   return { tete, rows, mt, mr, f };
 }
 
@@ -991,7 +1008,8 @@ function exporterDeclCsv() {
   const d = declaration(S.declAnnee);
   const t = tableauxDeclaration(d);
   const lignes = [['Revenus fonciers ' + d.annee + ' (déclaration ' + (Number(d.annee) + 1) + ')'], [], t.tete, ...t.rows, [],
-    [d.tot.resultat >= 0 ? 'Bénéfice foncier (2042 case 4BA)' : 'Déficit foncier', '', '', t.f(Math.abs(d.tot.resultat))], [], t.mt, ...t.mr, [],
+    [d.tot.resultat >= 0 ? 'Bénéfice foncier (2042 case 4BA)' : 'Déficit foncier', '', '', t.f(Math.abs(d.tot.resultat))],
+    ...(d.deficit ? [['Dont case 4BC (revenu global)', '', '', t.f(d.deficit.bc)], ['Dont case 4BB (revenus fonciers)', '', '', t.f(d.deficit.bb)]] : []), [], t.mt, ...t.mr, [],
     ['Dépenses détaillées'], ['Date', 'Logement', 'Catégorie', 'Libellé', 'Montant']];
   (S.data.depenses || []).filter((x) => x.date.startsWith(d.annee)).sort((x, y) => x.date.localeCompare(y.date)).forEach((x) =>
     lignes.push([x.date, x.logement === 'commun' ? 'Les deux' : logement(x.logement)?.libelle || x.logement, x.categorie, x.libelle, t.f(x.montant)]));
@@ -1025,10 +1043,10 @@ async function exporterDeclPdf() {
     const style = { font: 'helvetica', fontSize: 9.5, cellPadding: 2 };
     const droite = Object.fromEntries(t.tete.map((_, i) => [i, { halign: i ? 'right' : 'left' }]));
     pdf.autoTable({ startY: 31, head: [t.tete], body: t.rows, styles: style, headStyles: { fillColor: [31, 107, 87] }, columnStyles: droite,
-      didParseCell: (c) => { if (c.section === 'body' && c.row.index >= t.rows.length - 2) c.cell.styles.fontStyle = 'bold'; } });
+      didParseCell: (c) => { if (c.section === 'body' && /^(240|Résultat)/.test(c.row.raw[0])) c.cell.styles.fontStyle = 'bold'; } });
     let y = pdf.lastAutoTable.finalY + 8;
     pdf.setFont('helvetica', 'bold'); pdf.setFontSize(11);
-    pdf.text(net((d.tot.resultat >= 0 ? 'Bénéfice foncier à reporter (2042, case 4BA) : ' : 'Déficit foncier : ') + euro(Math.abs(d.tot.resultat))), 14, y);
+    pdf.text(net((d.tot.resultat >= 0 ? 'Bénéfice foncier à reporter (2042, case 4BA) : ' : 'Déficit foncier : ') + euro(Math.abs(d.tot.resultat)) + (d.deficit ? ' (4BC : ' + euro(d.deficit.bc) + ', 4BB : ' + euro(d.deficit.bb) + ')' : '')), 14, y);
     pdf.setFont('helvetica', 'normal'); pdf.setFontSize(9.5);
     pdf.text(net('Charges récupérées auprès des locataires (non déclarées) : ' + euro(d.tot.charges)), 14, y + 6);
     pdf.autoTable({ startY: y + 12, head: [t.mt], body: t.mr, styles: style, headStyles: { fillColor: [31, 107, 87] },
